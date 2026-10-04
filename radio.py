@@ -74,16 +74,25 @@ class VLCPlayer:
         
     def play(self, url):
         try:
-            # Create new media
             media = self.instance.media_new(url)
             self.player.set_media(media)
             self.player.play()
-            
-            # Restore volume
-            self.player.audio_set_volume(self._volume)
-            
-            logger.info(f"VLC playing: {url}")
-            return True
+
+            deadline = time.time() + 5
+            state = None
+            while time.time() < deadline:
+                state = self.player.get_state()
+                if state in (vlc.State.Playing, vlc.State.Ended, vlc.State.Error):
+                    break
+                time.sleep(0.1)
+
+            if state == vlc.State.Playing:
+                self.player.audio_set_volume(self._volume)
+                logger.info(f"VLC playing: {url} (state={state})")
+                return True
+
+            logger.error(f"VLC failed to play {url} (state={state})")
+            return False
         except Exception as e:
             logger.error(f"VLC Play Error: {e}")
             return False

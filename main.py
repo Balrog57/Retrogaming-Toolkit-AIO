@@ -53,7 +53,7 @@ except ImportError:
     utils = None
     theme = None
 
-VERSION = "3.0.25"
+VERSION = "3.0.26"
 
 # Configuration du logging
 local_app_data = os.getenv('LOCALAPPDATA')
@@ -1665,8 +1665,11 @@ class Application(ctk.CTk):
         if self.music_playing:
             return
 
-        stream_url = "http://stream.radiojar.com/2fa4wbch308uv"
-        
+        stream_url = "http://radio.vgmradio.com:8040/stream"
+
+        if not getattr(self, "radio_process", None) or not self.radio_process.is_alive():
+            self.init_music()
+
         # Update UI Immediately (Optimistic)
         self.music_playing = True
         self.play_btn.configure(text="⏸️")
@@ -1674,13 +1677,9 @@ class Application(ctk.CTk):
         if self.gif_paused:
             self.gif_paused = False
             self.animate_gif()
-            
-        # Send Command
+
         if self.radio_process.is_alive():
-             self.radio_queue.put(f"PLAY:{stream_url}")
-        else:
-             # Restart if died?
-             self.init_music() # simplified
+            self.radio_queue.put(f"PLAY:{stream_url}")
 
     def stop_radio(self):
         """Envoie la commande STOP au processus radio."""
@@ -1856,24 +1855,42 @@ class Application(ctk.CTk):
         threading.Thread(target=self.track_updater_loop, daemon=True).start()
 
     def track_updater_loop(self):
-        """Boucle de mise à jour du titre en cours."""
-        api_url = "https://www.radiojar.com/api/stations/2fa4wbch308uv/now_playing/"
+        """Boucle de mise à jour des infos musique depuis Icecast."""
+        status_url = "http://radio.vgmradio.com:8040/status-json.xsl"
         while True:
             try:
-                r = requests.get(api_url, timeout=5)
+                r = requests.get(status_url, timeout=5)
                 if r.status_code == 200:
-                    data = r.json()
-                    song_name = data.get('title', '')
-                    artist_name = data.get('artist', '')
-                    album_name = data.get('album', '')
-                    
+                    song_name, artist_name, album_name = self._parse_icecast_now_playing(r.json())
                     self.update_marquee_text(song_name, artist_name, album_name)
-                
-            except Exception as e:
-                 pass
-            
-            # Wait 20 seconds before next update
+            except Exception:
+                pass
+
             threading.Event().wait(20)
+
+    def _parse_icecast_now_playing(self, data):
+        """Extrait chanson / artiste / album depuis status-json Icecast."""
+        sources = data.get("icestats", {}).get("source", [])
+        if isinstance(sources, dict):
+            sources = [sources]
+
+        title = ""
+        for src in sources:
+            if isinstance(src, dict) and src.get("title"):
+                title = src["title"].strip()
+                break
+
+        if not title:
+            return "", "", ""
+
+        parts = [p.strip() for p in title.split(" - ", 2)]
+        if len(parts) == 3:
+            artist_name, album_name, song_name = parts
+            return song_name, artist_name, album_name
+        if len(parts) == 2:
+            artist_name, song_name = parts
+            return song_name, artist_name, ""
+        return title, "", ""
 
     def update_marquee_text(self, t1, t2, t3):
         self.marquee_data = {
