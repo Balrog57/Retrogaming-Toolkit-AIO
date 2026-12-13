@@ -55,6 +55,15 @@ def exercise(log):
         rom.compress_and_delete_roms(tmp)
         assert before == snapshot(folder) and not errors
         messagebox.askyesno = lambda *args, **kwargs: True
+        if os.name == "nt":
+            locked = folder / "Second.bin"
+            locked.chmod(0o444)
+            try:
+                rom.compress_and_delete_roms(tmp)
+                assert before == snapshot(folder) and "lecture seule" in errors.pop()
+                log("Windows read-only source preserved")
+            finally:
+                locked.chmod(0o666)
         write = zipfile.ZipFile.write
 
         def corrupt(archive, filename, arcname):

@@ -16,11 +16,16 @@ def convert_batch(jobs, write_checked, delete, confirm):
     if not jobs:
         return 0
     targets = set()
+    originals = {}
     for source, target in jobs:
         key = str(target.resolve()).casefold()
         if key in targets or os.path.lexists(target) or source.is_symlink():
             raise FileExistsError(f"Collision ou lien symbolique, lot refusé : {target}")
         targets.add(key)
+        if delete:
+            if not os.access(source, os.W_OK):
+                raise PermissionError(f"Original en lecture seule : {source}")
+            originals[source] = source.stat()
     if delete and not confirm(len(jobs)):
         return None
 
@@ -42,6 +47,11 @@ def convert_batch(jobs, write_checked, delete, confirm):
                 # Keep every original recoverable until the last move succeeds.
                 backup = Path(tempfile.mkdtemp(dir=jobs[0][0].parent))
                 for source, _ in jobs:
+                    current = source.stat()
+                    initial = originals[source]
+                    if (not os.path.samestat(initial, current) or current.st_size != initial.st_size
+                            or current.st_mtime_ns != initial.st_mtime_ns or not os.access(source, os.W_OK)):
+                        raise OSError(f"Original modifié pendant la conversion : {source}")
                     saved = backup / source.name
                     source.rename(saved)
                     moved.append((saved, source))
