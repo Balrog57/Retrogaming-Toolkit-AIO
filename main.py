@@ -53,7 +53,7 @@ except ImportError:
     utils = None
     theme = None
 
-VERSION = "3.0.26"
+VERSION = "3.0.27"
 
 # Configuration du logging
 local_app_data = os.getenv('LOCALAPPDATA')
