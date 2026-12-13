@@ -1,8 +1,37 @@
 # Module généré automatiquement à partir de rvz_iso_convert.py
 
+import re
+
+
+def check_verification(stdout, stderr):
+    report = f"{stdout}\n{stderr}".strip()
+    verdicts = re.findall(r"(?im)^[ \t]*Problems Found[ \t]*:([^\r\n]*)", report)
+    if not verdicts or any(v.strip().lower() not in ("no", "0") for v in verdicts):
+        raise RuntimeError(report or "DolphinTool : résultat de vérification absent.")
+
+
+class ConversionStopped(Exception):
+    pass
+
+
+def verify_files(tasks, progress_cb, verify_task, stop_event):
+    stats = {"converted": 0, "skipped": 0, "verified": 0, "failed": 0, "missing": 0}
+    errors = []
+    for index, task in enumerate(tasks):
+        if stop_event.is_set(): raise ConversionStopped()
+        progress_cb(index, task["display"])
+        try:
+            check_verification(*verify_task(task))
+            stats["verified"] += 1
+        except ConversionStopped:
+            raise
+        except Exception as e:
+            stats["failed"] += 1
+            errors.append(f"{task['display']}: {e}")
+    return stats, errors
+
 def main():
     import os
-    import re
     import subprocess
     import sys
     import tempfile
@@ -50,8 +79,6 @@ def main():
     ISO_EXTS = (".iso", ".gcm")
     RVZ_EXTS = (".rvz",)
 
-    class ConversionStopped(Exception):
-        pass
 
     def check_and_download_dolphintool(root):
         if os.path.exists(DOLPHIN_TOOL_NAME): return
@@ -192,7 +219,7 @@ def main():
     def verify_task(task):
         with tempfile.TemporaryDirectory(prefix="dolphinconvert_") as temp_dir:
             source_path = extract_task_to_temp(task, temp_dir)
-            run_dolphin([DOLPHIN_TOOL_NAME, "verify", f"--input={source_path}"])
+            return run_dolphin([DOLPHIN_TOOL_NAME, "verify", f"--input={source_path}"])
 
     def digest_task(task):
         with tempfile.TemporaryDirectory(prefix="dolphinconvert_") as temp_dir:
@@ -238,18 +265,7 @@ def main():
         return stats
 
     def run_verify_rvz(tasks, progress_cb):
-        stats = {"converted": 0, "skipped": 0, "verified": 0, "failed": 0, "missing": 0}
-        errors = []
-        for index, task in enumerate(tasks):
-            if stop_event.is_set(): raise ConversionStopped()
-            progress_cb(index, task["display"])
-            try:
-                verify_task(task)
-                stats["verified"] += 1
-            except Exception as e:
-                stats["failed"] += 1
-                errors.append(f"{task['display']}: {e}")
-        return stats, errors
+        return verify_files(tasks, progress_cb, verify_task, stop_event)
 
     def run_compare(primary_tasks, counterpart_sources, missing_label, progress_cb):
         stats = {"converted": 0, "skipped": 0, "verified": 0, "failed": 0, "missing": 0}

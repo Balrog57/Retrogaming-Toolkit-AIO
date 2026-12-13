@@ -1,9 +1,8 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import customtkinter as ctk
-import os
-import concurrent.futures
-import sys
+from pathlib import Path
+from safe_batch import convert_batch
 from PIL import Image
 
 try: import theme
@@ -11,49 +10,38 @@ except: theme=None
 
 ctk.set_appearance_mode("dark")
 
-def process_single_image(input_path, output_path, delete_originals, output_fmt):
-    try:
-        with Image.open(input_path) as img:
-             if output_fmt.lower() in ['jpeg', 'jpg'] and img.mode in ('RGBA', 'LA'):
-                 img = img.convert('RGB')
-             img.save(output_path)
-        if delete_originals: os.remove(input_path)
-        return True, input_path, None
-    except Exception as e: return False, input_path, str(e)
+def write_checked_image(source, staged):
+    with Image.open(source) as img:
+        size = img.size
+        if staged.suffix.lower() in (".jpeg", ".jpg") and img.mode in ("RGBA", "LA"):
+            img = img.convert("RGB")
+        with staged.open("xb") as stream:
+            img.save(stream, format=Image.registered_extensions()[staged.suffix])
+    with Image.open(staged) as check:
+        check.load()
+        if check.size != size:
+            raise ValueError(f"Dimensions incorrectes : {source.name}")
+
 
 def convert_images(root, input_dir, output_dir, input_fmt, output_fmt, delete_originals):
-    if not os.path.exists(output_dir): os.makedirs(output_dir)
-    
-    input_exts = [input_fmt.lower()]
-    if input_fmt.lower() == "jpeg": input_exts = ["jpeg", "jpg"]
-    elif input_fmt.lower() == "tiff": input_exts = ["tiff", "tif"]
+    try:
+        if not input_dir or not output_dir:
+            return messagebox.showerror("Erreur", "Dossiers requis")
+        formats = {"jpeg": (".jpeg", ".jpg"), "tiff": (".tiff", ".tif")}
+        extensions = formats.get(input_fmt.lower(), ("." + input_fmt.lower(),))
+        jobs = [(p, Path(output_dir) / (p.stem + "." + output_fmt.lower()))
+                for p in Path(input_dir).iterdir()
+                if p.is_file() and p.suffix.lower() in extensions]
+        if not jobs:
+            return messagebox.showinfo("Info", "Aucune image trouvée.")
+        count = convert_batch(jobs, write_checked_image, delete_originals, lambda n: messagebox.askyesno(
+            "Confirmation", f"Convertir {n} image(s) et supprimer les originaux après vérification ?",
+            default="no"))
+        if count is not None:
+            messagebox.showinfo("Succès", f"{count} image(s) convertie(s).")
+    except Exception as exc:
+        messagebox.showerror("Erreur", str(exc))
 
-    files_to_process = []
-    for f in os.listdir(input_dir):
-        if any(f.lower().endswith(f".{ext}") for ext in input_exts):
-            ip = os.path.join(input_dir, f)
-            op = os.path.join(output_dir, os.path.splitext(f)[0] + f".{output_fmt.lower()}")
-            files_to_process.append((ip, op, delete_originals, output_fmt))
-
-    if not files_to_process: return messagebox.showinfo("Info", "Aucune image trouvée.")
-
-    max_workers = os.cpu_count() or 4
-    failed = []
-    
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as exe:
-        future_map = {exe.submit(process_single_image, *args): args[1] for args in files_to_process}
-        for future in concurrent.futures.as_completed(future_map):
-            ip = future_map[future]
-            try:
-                succ, _, err = future.result()
-                if not succ: failed.append((ip, err))
-            except Exception as e: failed.append((ip, str(e)))
-
-    if failed:
-        msg = "\n".join([f"{os.path.basename(f[0])}: {f[1]}" for f in failed[:5]])
-        messagebox.showwarning("Erreurs", f"{len(failed)} erreurs:\n{msg}")
-    else:
-        messagebox.showinfo("Succès", "Conversion terminée.")
 
 def main():
     root = ctk.CTk()

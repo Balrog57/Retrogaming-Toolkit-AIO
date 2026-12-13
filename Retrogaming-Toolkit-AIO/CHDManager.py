@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+from safe_batch import publish_new
 import subprocess
 import multiprocessing
 import concurrent.futures
@@ -71,7 +73,7 @@ class CHDmanGUI:
         self.destination_folder = StringVar()
         self.num_cores = IntVar(value=self.max_cores)
         self.option = StringVar(value="Convertir vers CHD")
-        self.overwrite = BooleanVar(value=True)
+        self.overwrite = BooleanVar(value=False)
         self.verify_after = BooleanVar(value=False)
         
         # Main Layout
@@ -541,6 +543,27 @@ class CHDmanGUI:
             result["logs"].append(f"--- {os.path.basename(input_file)} ---\nMode inconnu: {mode}\n\n")
             return result
 
+        if mode == "Convertir vers CHD":
+            with tempfile.TemporaryDirectory(dir=dst) as work:
+                staged = Path(work) / Path(output_file).name
+                cmd[cmd.index("-o") + 1] = str(staged)
+                out, err, code = self.run_tracked_process(cmd)
+                result["logs"].append(self.command_log(os.path.basename(input_file), cmd, out, err, code))
+                if code or not self.is_running or not staged.is_file() or not staged.stat().st_size:
+                    result["stats"]["failed"] += 1
+                    return result
+                if verify_after:
+                    result["logs"].append(self.verify_chd_file(str(staged)))
+                if not self.is_running:
+                    return result
+                if overwrite:
+                    os.replace(staged, output_file)
+                else:
+                    publish_new(staged, output_file)
+                result["stats"]["converted"] += 1
+                result["stats"]["verified"] += int(verify_after)
+                return result
+
         if output_file and overwrite and os.path.exists(output_file):
             try:
                 os.remove(output_file)
@@ -556,15 +579,6 @@ class CHDmanGUI:
                 result["stats"]["info"] += 1
             elif mode == "Vérifier CHD":
                 result["stats"]["verified"] += 1
-            elif mode == "Convertir vers CHD":
-                result["stats"]["converted"] += 1
-                if verify_after and output_file and os.path.exists(output_file):
-                    try:
-                        result["logs"].append(self.verify_chd_file(output_file))
-                        result["stats"]["verified"] += 1
-                    except Exception as e:
-                        result["stats"]["failed"] += 1
-                        result["logs"].append(f"--- Vérification {os.path.basename(output_file)} ---\nErreur: {e}\n\n")
             elif mode == "Extraire CHD vers CUE/BIN":
                 result["stats"]["extracted"] += 1
         else:
@@ -597,7 +611,12 @@ class CHDmanGUI:
 
                 input_files = self.find_disc_inputs(temp_dir, mode)
                 if mode == "Convertir vers CHD" and input_files:
-                    input_files = input_files[:1]
+                    names = set()
+                    for disc in input_files:
+                        key = Path(disc).stem.casefold()
+                        if key in names:
+                            raise ValueError(f"Collision de sortie CHD dans {path} : {key}.chd")
+                        names.add(key)
                 if not input_files:
                     result["logs"].append(f"Aucun fichier compatible trouvé dans {path}\n\n")
                     result["stats"]["missing"] += 1
@@ -606,7 +625,11 @@ class CHDmanGUI:
                 input_files = [path]
 
             for input_file in input_files:
-                self.merge_result(result, self.process_input_file(input_file, dst, mode, overwrite, chd_threads, verify_after))
+                try:
+                    self.merge_result(result, self.process_input_file(input_file, dst, mode, overwrite, chd_threads, verify_after))
+                except Exception as exc:
+                    result["stats"]["failed"] += 1
+                    result["logs"].append(f"Erreur sur {input_file} : {exc}\n")
                 if not self.is_running:
                     break
             return result
